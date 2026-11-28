@@ -82,6 +82,10 @@ tests/xdna_fail_fixtures/
 tests/xdna_physical_probe
 tests/xdna_fake_helper*.so
 libcoli_xdna.so
+libcoli_mlx_quant.dylib
+libcoli_mlx_quant.so
+coli_mlx_quant.dll
+mlx_quant_engine
 shaders/chain_dnconv_rows.spv
 shaders/qmatmul_bd.spv
 shaders/qmatmul_gate_up_bd.spv

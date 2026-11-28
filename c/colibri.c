@@ -139,6 +139,11 @@ static inline int xt_cuda(void) { return 0; }
  * prepared-host state, and XRT lives only behind an optional helper DLL. */
 #include "backend_xdna.h"
 #endif
+#ifdef COLI_MLX_QUANT
+/* Optional dynamically loaded MLX-QUANT Rust/ASM/Metal engine (libcoli_mlx_quant). */
+#include "backend_mlx_quant.h"
+static int g_mlx_quant_enabled = 0;
+#endif
 /* Declared unconditionally (not just under COLI_METAL): on a non-Metal build they just sit
  * at 0 forever, which is the correct value there (no Metal backend => never enabled, and
  * COLI_METAL_MOE_EXACT is only parsed under COLI_METAL). Kept outside the #ifdef so
@@ -1533,7 +1538,13 @@ static void matmul_qt_ex(float *y, const float *x, QT *w, int S, int allow_idot)
         return;
     }
     if(w->fmt==1) matmul_q(y,x,w->q8,w->s,S,w->I,w->O);
-    else if(w->fmt==3) matmul_i2(y,x,w->q4,w->s,S,w->I,w->O);
+    else if(w->fmt==3){
+#ifdef COLI_MLX_QUANT
+        if(g_mlx_quant_enabled && !omp_in_parallel() &&
+           coli_mlx_quant_colibri_i2_auto(y,x,w->q4,w->s,(uint32_t)S,(uint32_t)w->I,(uint32_t)w->O)==0) return;
+#endif
+        matmul_i2(y,x,w->q4,w->s,S,w->I,w->O);
+    }
     else if(w->fmt==5) matmul_i3(y,x,w->q4,w->s,S,w->I,w->O);
     else if(w->fmt==8) matmul_fp8(y,x,(const uint8_t*)w->q8,w->s,S,w->I,w->O);
     else if(w->planar) matmul_i4p(y,x,w->q4,w->s,S,w->I,w->O);
@@ -14664,6 +14675,25 @@ int main(int argc, char **argv){
     if(getenv("COLI_METAL") && atoi(getenv("COLI_METAL"))){
         fprintf(stderr,"METAL was requested, but this binary has no Metal backend; rebuild with: make METAL=1\n");
         return 2;
+    }
+#endif
+#ifdef COLI_MLX_QUANT
+    if(getenv("COLI_MLX_QUANT") && atoi(getenv("COLI_MLX_QUANT"))){
+        if(coli_mlx_quant_init()){
+            char mq_info[256];
+            g_mlx_quant_enabled = 1;
+            if(coli_mlx_quant_info(mq_info, sizeof(mq_info)) > 0)
+                fprintf(stderr,"[MLX-QUANT] loaded (%s): %s\n", coli_mlx_quant_loaded_path(), mq_info);
+            else
+                fprintf(stderr,"[MLX-QUANT] loaded: %s\n", coli_mlx_quant_loaded_path());
+        } else {
+            fprintf(stderr,"[MLX-QUANT] requested via COLI_MLX_QUANT=1 but unavailable (%s); continuing with native C\n",
+                    coli_mlx_quant_last_error());
+        }
+    }
+#else
+    if(getenv("COLI_MLX_QUANT") && atoi(getenv("COLI_MLX_QUANT"))){
+        fprintf(stderr,"[MLX-QUANT] COLI_MLX_QUANT=1 requested, but binary built without MLX_QUANT=1; continuing with native C\n");
     }
 #endif
     /* #379 (S2/S3): probe the model volume once Metal's on/off state is known,

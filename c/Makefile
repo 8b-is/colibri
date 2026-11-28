@@ -854,6 +854,17 @@ CFLAGS   += -DCOLI_XDNA
 XDNA_OBJ  = backend_xdna.o
 endif
 
+# Optional MLX-QUANT dynamic Rust/ASM/Metal engine (loaded at runtime via dlopen).
+MLX_QUANT     ?= 0
+MLX_QUANT_OBJ  =
+ifeq ($(MLX_QUANT),1)
+CFLAGS        += -DCOLI_MLX_QUANT
+MLX_QUANT_OBJ  = backend_mlx_quant.o
+ifneq (,$(LINUX))
+LDFLAGS       += -ldl
+endif
+endif
+
 all: colibri$(EXE)
 
 # Tiny Kimi K3 fixture + vendor oracle (and K3.1's, the same weights plus the DSA
@@ -979,7 +990,7 @@ glm: colibri$(EXE)
 # rewrite it ONLY when they change (evaluated here at parse time, so the file's
 # timestamp moves exactly when the config moves). The binary and CUDA/loader objects depend
 # on it, so they relink on a config change and stay put otherwise. (#306)
-BUILD_CONFIG     := $(CC)|$(CFLAGS)|$(LDFLAGS)|CUDA=$(CUDA)|CUDA_DLL=$(CUDA_DLL)|ARCH=$(ARCH)|CUDA_ARCH=$(CUDA_ARCH)|CUDA_GLIBC_MATH_COMPAT=$(CUDA_GLIBC_MATH_COMPAT)|METAL=$(METAL)|HIP=$(HIP)|HIP_DLL=$(HIP_DLL)|HIP_ARCH=$(HIP_ARCH)|VK=$(VK)|XDNA=$(XDNA)
+BUILD_CONFIG     := $(CC)|$(CFLAGS)|$(LDFLAGS)|CUDA=$(CUDA)|CUDA_DLL=$(CUDA_DLL)|ARCH=$(ARCH)|CUDA_ARCH=$(CUDA_ARCH)|CUDA_GLIBC_MATH_COMPAT=$(CUDA_GLIBC_MATH_COMPAT)|METAL=$(METAL)|HIP=$(HIP)|HIP_DLL=$(HIP_DLL)|HIP_ARCH=$(HIP_ARCH)|VK=$(VK)|XDNA=$(XDNA)|MLX_QUANT=$(MLX_QUANT)
 BUILD_CONFIG_OLD := $(shell cat .build-config 2>/dev/null)
 ifneq "$(BUILD_CONFIG)" "$(BUILD_CONFIG_OLD)"
 # $(file ...) writes via make's own primitive (GNU Make >= 4.0, 2013), NOT by
@@ -1001,8 +1012,24 @@ endif
 endif
 .build-config: ;
 
-colibri$(EXE): colibri.c $(CUDA_OBJ) $(METAL_OBJ) $(VK_OBJ) $(VK_SPV) $(XDNA_OBJ) .build-config
-	$(CC) $(CFLAGS) colibri.c $(CUDA_OBJ) $(METAL_OBJ) $(VK_OBJ) $(XDNA_OBJ) -o colibri$(EXE) $(LDFLAGS)
+colibri$(EXE): colibri.c $(CUDA_OBJ) $(METAL_OBJ) $(VK_OBJ) $(VK_SPV) $(XDNA_OBJ) $(MLX_QUANT_OBJ) .build-config
+	$(CC) $(CFLAGS) colibri.c $(CUDA_OBJ) $(METAL_OBJ) $(VK_OBJ) $(XDNA_OBJ) $(MLX_QUANT_OBJ) -o colibri$(EXE) $(LDFLAGS)
+
+backend_mlx_quant.o: backend_mlx_quant.c .build-config
+	$(CC) $(CFLAGS) -c backend_mlx_quant.c -o $@
+
+mlx_quant_engine$(EXE): mlx_quant_engine.c backend_mlx_quant.o .build-config
+	$(CC) $(CFLAGS) mlx_quant_engine.c backend_mlx_quant.o -o $@ $(LDFLAGS) $(if $(LINUX),-ldl,)
+
+.PHONY: mlx-quant-lib
+mlx-quant-lib:
+	cargo build --release --manifest-path ../mlx-quant-engine/Cargo.toml
+	@$(PYTHON) -c 'import json, os, shutil, subprocess, sys; \
+		td = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", "../mlx-quant-engine/Cargo.toml"]))["target_directory"]; \
+		name = "libcoli_mlx_quant.dylib" if sys.platform == "darwin" else ("coli_mlx_quant.dll" if sys.platform == "win32" else "libcoli_mlx_quant.so"); \
+		src = os.path.join(td, "release", name); \
+		shutil.copy2(src, name); \
+		print("copied", src, "->", name)'
 
 # Vulkan backend object (plain C + vulkan headers) and its SPIR-V shaders.
 backend_vulkan.o: backend_vulkan.c .build-config
@@ -3968,7 +3995,7 @@ AUTODEP_OWN_FLAGS = bench_cuda_resident_batch bench_load_tq_peak_rss \
 	bench_indexer_allocations
 ENGINE_RULES := $(foreach n,$(RULE_NAMES),$(if $(findstring /,$(n)),,$(if $(wildcard $(n).c),$(n))))
 AUTODEP_TESTS := $(patsubst tests/%,%,$(filter tests/%,$(RULE_NAMES)))
-AUTODEP_OBJS      = backend_vulkan.o vk_tier.o vk_chain.o backend_loader.o backend_xdna.o qwen36_tier.o \
+AUTODEP_OBJS      = backend_vulkan.o vk_tier.o vk_chain.o backend_loader.o backend_xdna.o backend_mlx_quant.o qwen36_tier.o \
 	tests/backend_xdna_lane.o tests/edge_runtime.o tests/edge_runtime_nocuda.o \
 	tests/segment_runtime.o tests/segment_runtime_nocuda.o \
 	tests/segment_conformance_fixtures.o tests/deepseek_v4_native_quant.o \
